@@ -29,6 +29,7 @@ footer{text-align:center;font-size:.8rem;color:#5d766e;padding:14px}
 <main id="app"><div class="card">جارٍ التحميل…</div></main>
 <footer>إعداد: أ. محمد بن قاسم الفيفي الحكمي</footer>
 <script src="config.js"></script>
+<script src="tasks.js"></script>
 <script type="module">
 const app = document.getElementById('app');
 const cfg = typeof firebaseConfig !== 'undefined' ? firebaseConfig : (window.FIREBASE_CONFIG || {});
@@ -188,6 +189,10 @@ function teacherPage(db) {
     const p = 'اكتب ٥ أسئلة اختيار من متعدد لطلاب الصف الخامس من النص التالي. الصيغة دون أي إضافة: سطر يبدأ بـ س: ثم الخيارات كل خيار في سطر، الصحيح يبدأ بـ * والبقية بـ -\nالنص:\n';
     try { await navigator.clipboard.writeText(p); alert('نُسخ الأمر'); } catch { prompt('انسخ الأمر', p); }
   }, 'alt');
+  const ready = el('select', {onchange: () => {
+    const r = (window.READY_TASKS || [])[ready.value]; if (!r || ready.value === '') return;
+    kind.value = r.kind; title.value = r.title; quiz.value = r.quiz;
+  }}, el('option', {value:'', textContent:'— اختر مهمة جاهزة من الوحدة (اختياري) —'}), ...(window.READY_TASKS || []).map((r,i) => el('option', {value:i, textContent:r.n})));
   const picks = el('div'), people = el('div'), waiting = el('div');
   const chosen = new Set(); let all = [];
   const filter = el('select', {onchange: () => render()}, el('option', {value:'', textContent:'كل الفصول'}), ...['أ','ب','ج'].map(c => el('option', {value:c, textContent:'خامس '+c})));
@@ -200,7 +205,7 @@ function teacherPage(db) {
       for (const n of names) await db.addStudent(n, cls.value);
       name.value = '';
     })),
-    card(el('h2', {textContent:'إضافة مهمة'}), kind, title, url, quiz, copyPrompt, filter, picks,
+    card(el('h2', {textContent:'إضافة مهمة'}), ready, kind, title, url, quiz, copyPrompt, filter, picks,
       btn('تحديد الكل', () => { visible().forEach(s => chosen.add(s.code)); render(); }, 'alt'),
       btn('إرسال المهمة للمحددين', async () => {
         const t = title.value.trim(), u = url.value.trim(), to = visible().filter(s => chosen.has(s.code));
@@ -212,7 +217,7 @@ function teacherPage(db) {
           if (qs.length) task.quiz = qs.map(x => ({q:x.q, o:x.o.slice().sort()}));
           await db.addTask(s.code, task, qs.length ? qs.map(x => x.right[0]) : null);
         }
-        title.value = url.value = quiz.value = ''; chosen.clear(); render(); alert('أُرسلت المهمة');
+        title.value = url.value = quiz.value = ready.value = ''; chosen.clear(); render(); alert('أُرسلت المهمة');
       })),
     card(el('h2', {textContent:'متابعة الطلاب'}), people));
 
