@@ -22,6 +22,15 @@ button.alt{background:#e4efea;color:#0f6b52}button.del{background:#fbe9e7;color:
 label.chk{display:inline-block;margin:0 0 6px 12px}label.chk input{width:auto;margin:0 0 0 5px}
 a{color:#0f6b52}
 footer{text-align:center;font-size:.8rem;color:#5d766e;padding:14px}
+.passage{white-space:pre-line;line-height:2.1;font-size:1.08em;border-inline-start:3px solid currentColor;padding-inline-start:12px}
+.work{display:block;max-width:100%;border-radius:10px;margin:8px 0}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0}.tabs button.on{outline:3px solid currentColor;font-weight:bold}
+[hidden]{display:none!important}
+#sheet{max-width:760px;margin:auto;padding:12px}.paper{background:#fff;color:#111;padding:20px;border-radius:8px}
+.center{text-align:center}.big{font-size:1.3em;line-height:2}.sign{margin-top:40px;text-align:left}
+.cert .paper{border:10px double #0f6b52;padding:40px 20px}.sample{break-inside:avoid}.sample .work{max-height:320px}
+body.viewing>*:not(#sheet){display:none!important}
+@media print{.noprint{display:none}body{background:#fff}#sheet{padding:0;max-width:none}}
 </style>
 </head>
 <body>
@@ -49,6 +58,16 @@ const btn = (text, fn, cls='') => el('button', {type:'button', textContent:text,
 const newCode = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
 const STATUS = {new:'لم تُنجز', pending:'بانتظار اعتماد المعلم', done:'معتمدة ✓'};
 
+const latin = t => t.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+// يعيد رقم الجوال بالصيغة الدولية 9665XXXXXXXX، أو فارغًا إذا لم يكن صحيحًا
+const mobile = t => { const m = latin(t).replace(/\D/g,'').match(/^(?:00966|966|0)?(5\d{8})$/); return m ? '966' + m[1] : ''; };
+function parseStudent(line) {
+  const l = latin(line), m = l.match(/\+?\d[\d ]{7,}\d/);
+  if (!m) return {name:line.trim(), phone:''};
+  const name = l.replace(m[0],'').replace(/^[\s,،:\-]+|[\s,،:\-]+$/g,'');
+  return {name, phone:mobile(m[0])};
+}
+
 /* ---------- التخزين ---------- */
 function demoStore() {
   const KEY = 'lughati-demo';
@@ -63,7 +82,8 @@ function demoStore() {
     auth: cb => cb({uid:'demo'}),
     watchAll: cb => watch(() => cb(Object.entries(read().students).map(([code,s]) => ({code, ...s, tasks:Object.entries(s.tasks).map(([id,t]) => ({id,...t}))})))),
     watchOne: (c, cb) => watch(() => { const s = read().students[c]; cb(s ? {code:c, ...s, tasks:Object.entries(s.tasks).map(([id,t]) => ({id,...t}))} : null); }),
-    addStudent: async (name, cls) => change(d => d.students[newCode()] = {name, cls, tasks:{}}),
+    addStudent: async (name, cls, phone) => change(d => d.students[newCode()] = {name, cls, phone, tasks:{}}),
+    setPhone: async (c, phone) => change(d => d.students[c].phone = phone),
     delStudent: async s => change(d => delete d.students[s.code]),
     addTask: async (c, t, ans) => change(d => d.students[c].tasks[newCode()] = ans ? {...t, key:ans} : t),
     answer: async (c, id, answers) => {
@@ -71,6 +91,9 @@ function demoStore() {
       if (ok) change(d => d.students[c].tasks[id].status = 'done');
       return ok;
     },
+    missed: async (c, id) => change(d => { const t = d.students[c].tasks[id]; t.tries = (t.tries || 0) + 1; }),
+    setRecord: async (c, record) => change(d => d.students[c].record = record),
+    submit: async (c, id, photo) => change(d => Object.assign(d.students[c].tasks[id], {photo, status:'pending'})),
     setStatus: async (c, id, status) => change(d => d.students[c].tasks[id].status = status),
     delTask: async (c, id) => change(d => delete d.students[c].tasks[id])
   };
@@ -93,15 +116,19 @@ async function fireStore() {
     login: () => U.signInWithPopup(auth, new U.GoogleAuthProvider()),
     logout: async () => { await U.signOut(auth); location.reload(); },
     watchAll: cb => {
-      const map = new Map(), stops = new Map();
-      const emit = () => cb([...map.values()]);
+      const map = new Map(), stops = new Map(), phones = new Map(), records = new Map();
+      const emit = () => cb([...map.values()].map(s => ({...s, phone:phones.get(s.code) || '', record:records.get(s.code) || {}})));
       F.onSnapshot(F.query(F.collection(db,'students'), F.where('teacherUid','==',uid)), q => {
         q.docChanges().forEach(ch => {
           const c = ch.doc.id;
-          if (ch.type === 'removed') { stops.get(c)?.(); stops.delete(c); map.delete(c); }
+          if (ch.type === 'removed') { stops.get(c)?.forEach(f => f()); stops.delete(c); map.delete(c); phones.delete(c); records.delete(c); }
           else if (!stops.has(c)) {
             map.set(c, {code:c, ...ch.doc.data(), tasks:[]});
-            stops.set(c, F.onSnapshot(tCol(c), t => { if (map.has(c)) { map.get(c).tasks = list(t); emit(); } }, () => {}));
+            stops.set(c, [
+              F.onSnapshot(tCol(c), t => { if (map.has(c)) { map.get(c).tasks = list(t); emit(); } }, () => {}),
+              F.onSnapshot(kRef(c, '_contact'), d => { phones.set(c, d.data()?.phone || ''); emit(); }, () => {}),
+              F.onSnapshot(kRef(c, '_record'), d => { records.set(c, d.data() || {}); emit(); }, () => {})
+            ]);
           }
         });
         emit();
@@ -113,8 +140,12 @@ async function fireStore() {
       F.onSnapshot(sRef(c), d => { s = d.exists() ? d.data() : null; emit(); }, fail);
       F.onSnapshot(tCol(c), q => { t = list(q); emit(); }, fail);
     },
-    addStudent: (name, cls) => F.setDoc(sRef(newCode()), {name, cls, teacherUid:uid}),
-    delStudent: async s => { for (const t of s.tasks) { await F.deleteDoc(kRef(s.code, t.id)); await F.deleteDoc(tRef(s.code, t.id)); } await F.deleteDoc(sRef(s.code)); },
+    addStudent: async (name, cls, phone) => {
+      const c = newCode(); await F.setDoc(sRef(c), {name, cls, teacherUid:uid});
+      if (phone) await F.setDoc(kRef(c, '_contact'), {phone});
+    },
+    setPhone: (c, phone) => F.setDoc(kRef(c, '_contact'), {phone}),
+    delStudent: async s => { for (const t of s.tasks) { await F.deleteDoc(kRef(s.code, t.id)); await F.deleteDoc(tRef(s.code, t.id)); } await F.deleteDoc(kRef(s.code, '_contact')); await F.deleteDoc(kRef(s.code, '_record')); await F.deleteDoc(sRef(s.code)); },
     addTask: (c, t, ans) => {
       const r = F.doc(tCol(c)), b = F.writeBatch(db);
       b.set(r, t); if (ans) b.set(kRef(c, r.id), {ans});
@@ -124,6 +155,9 @@ async function fireStore() {
       try { await F.updateDoc(tRef(c, id), {status:'done', answers}); return true; }
       catch (e) { if (e.code === 'permission-denied') return false; throw e; }
     },
+    missed: (c, id) => F.updateDoc(tRef(c, id), {tries:F.increment(1)}),
+    setRecord: (c, record) => F.setDoc(kRef(c, '_record'), record),
+    submit: (c, id, photo) => F.updateDoc(tRef(c, id), {photo, status:'pending'}),
     setStatus: (c, id, status) => F.updateDoc(tRef(c, id), {status}),
     delTask: async (c, id) => { await F.deleteDoc(kRef(c, id)); await F.deleteDoc(tRef(c, id)); }
   };
@@ -161,8 +195,48 @@ function quizForm(db, code, t) {
       el('input', {type:'radio', name:t.id+i, onchange:() => picked[i] = v}), v))))),
     btn('تحقق من إجاباتي', async () => {
       if (t.quiz.some((x,i) => picked[i] === undefined)) { note.textContent = 'أجب عن جميع الأسئلة.'; return; }
-      if (!await db.answer(code, t.id, [...picked])) note.textContent = 'توجد إجابة غير صحيحة، راجع الدرس وحاول مرة أخرى.';
+      if (!await db.answer(code, t.id, [...picked])) {
+        note.textContent = 'توجد إجابة غير صحيحة، راجع الدرس وحاول مرة أخرى.';
+        try { await db.missed(code, t.id); } catch {}
+      }
     }), note);
+  forms.set(t.id, box); return box;
+}
+
+/* ---------- صورة العمل ---------- */
+const isPhoto = v => typeof v === 'string' && v.startsWith('data:image/jpeg;base64,');
+// تصغير الصورة حتى تتسع في قاعدة البيانات المجانية
+async function shrink(file) {
+  const url = URL.createObjectURL(file), img = new Image();
+  try { img.src = url; await img.decode(); } catch { throw new Error('الملف ليس صورة مقروءة'); } finally { URL.revokeObjectURL(url); }
+  for (let side = 1400; side >= 500; side -= 150) {
+    const k = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0,0,c.width,c.height); x.drawImage(img,0,0,c.width,c.height);
+    const out = c.toDataURL('image/jpeg', .7);
+    if (out.length < 600000) return out;
+  }
+  throw new Error('الصورة كبيرة جدًا');
+}
+const photoView = t => isPhoto(t.photo) ? el('img', {src:t.photo, className:'work', alt:'صورة عمل الطالب'}) : null;
+function photoForm(db, code, t) {
+  if (forms.has(t.id)) return forms.get(t.id);
+  let data = null;
+  const prev = el('div'), note = el('div');
+  const input = el('input', {type:'file', accept:'image/*', onchange: async () => {
+    data = null; prev.replaceChildren(); if (!input.files[0]) return;
+    note.textContent = 'جارٍ تجهيز الصورة…';
+    try { data = await shrink(input.files[0]); prev.replaceChildren(el('img', {src:data, className:'work', alt:'معاينة'})); note.textContent = ''; }
+    catch (e) { note.textContent = e.message; }
+  }});
+  const box = el('div', {}, el('b', {textContent:'صوّر عملك وارفعه (صورة الورقة فقط):'}), input, prev, note,
+    btn('أرسل الصورة للمعلم', async () => {
+      if (!data) { note.textContent = 'اختر صورة أولًا.'; return; }
+      note.textContent = 'جارٍ الإرسال…';
+      try { await db.submit(code, t.id, data); } catch (e) { note.textContent = ''; throw e; }
+      forms.delete(t.id);
+    }),
+    btn('أنجزت دون صورة، أطلب الاعتماد', () => db.setStatus(code, t.id, 'pending'), 'alt'));
   forms.set(t.id, box); return box;
 }
 
@@ -173,15 +247,65 @@ function studentPage(db) {
     app.replaceChildren(
       card(el('h2', {textContent:`أهلًا ${s.name} 👋`}), progress(s.tasks)),
       card(el('h2', {textContent:'مهامي'}), ...(s.tasks.length ? byTime(s.tasks).map(t => el('div', {className:'row'}, taskHead(t),
-        t.status !== 'new' ? null : t.quiz ? quizForm(db, s.code, t) : btn('أنجزت، أطلب الاعتماد', () => db.setStatus(s.code, t.id, 'pending')))) : ['لا توجد مهام حتى الآن.'])));
+        t.text ? el('p', {className:'passage', textContent:t.text}) : null,
+        t.status !== 'new' ? photoView(t) : t.quiz ? quizForm(db, s.code, t) : photoForm(db, s.code, t))) : ['لا توجد مهام حتى الآن.'])));
   });
+}
+
+/* ---------- النقاط والتقارير ---------- */
+const points = s => s.tasks.reduce((n,t) => n + (t.status === 'done' ? (t.kind === 'b' ? 15 : 10) : 0), 0);
+const lateOf = s => byTime(s.tasks.filter(t => t.status === 'new'));
+const today = () => new Date().toLocaleDateString('ar-SA-u-ca-islamic-umalqura', {day:'numeric', month:'long', year:'numeric'});
+const sendWa = (s, msg) => window.open(`https://wa.me/${s.phone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+const share = async (s, msg) => {
+  if (s.phone) return sendWa(s, msg);
+  try { await navigator.clipboard.writeText(msg); alert('لا يوجد جوال لولي الأمر، فنُسخت الرسالة'); } catch { prompt('انسخ الرسالة', msg); }
+};
+const line = t => el('li', {textContent:t});
+const bullets = (head, items, empty = 'لا يوجد.') => el('div', {}, el('h3', {textContent:head}), items.length ? el('ul', {}, ...items.map(line)) : el('p', {textContent:empty}));
+function sheet(cls, ...kids) {
+  const box = el('div', {id:'sheet', className:cls});
+  const close = () => { box.remove(); document.body.classList.remove('viewing'); };
+  box.append(el('div', {className:'noprint'}, btn('طباعة أو حفظ PDF', () => window.print()), btn('إغلاق', close, 'alt')), el('div', {className:'paper'}, ...kids));
+  document.body.append(box); document.body.classList.add('viewing'); scrollTo(0,0);
+}
+const schoolHead = title => el('div', {className:'center'}, el('div', {textContent:'ابتدائية القادسية · لغتي · الصف الخامس'}), el('h2', {textContent:title}), el('small', {textContent:today()}));
+const signature = () => el('p', {className:'sign', textContent:'معلم المادة: محمد بن قاسم الفيفي الحكمي'});
+const recordLines = r => [r.reading && 'مستوى القراءة: ' + r.reading, r.verses && 'حفظ الآيات: ' + r.verses, r.poem && 'حفظ القصيدة: ' + r.poem, r.note && 'ملاحظة: ' + r.note].filter(Boolean);
+function studentReport(s) {
+  const by = st => byTime(s.tasks).filter(t => t.status === st).map(t => t.title);
+  sheet('report', schoolHead('تقرير الطالب: ' + s.name + ' (خامس ' + s.cls + ')'),
+    el('p', {textContent:`المعتمد ${by('done').length} من ${s.tasks.length} · النقاط ${points(s)}`}),
+    bullets('مهام أنجزها', by('done')), bullets('بانتظار الاعتماد', by('pending')), bullets('مهام لم ينجزها', by('new')),
+    bullets('القراءة والحفظ', recordLines(s.record || {}), 'لم تُسجل بعد.'), signature());
+}
+const reportText = s => [`السلام عليكم ورحمة الله`, `ولي أمر الطالب ${s.name}، هذا ملخص مهامه في مادة لغتي:`,
+  `أنجز ${s.tasks.filter(t => t.status === 'done').length} من ${s.tasks.length}، ونقاطه ${points(s)}.`,
+  ...(lateOf(s).length ? ['مهام لم ينجزها بعد:', ...lateOf(s).map(t => '- ' + t.title)] : []), ...recordLines(s.record || {})].join('\n');
+const certificate = s => sheet('cert', schoolHead('شهادة شكر وتقدير'),
+  el('p', {className:'center big', textContent:'يسرني أن أقدم هذه الشهادة للطالب المبدع'}),
+  el('h1', {className:'center', textContent:s.name}),
+  el('p', {className:'center big', textContent:`في الصف الخامس ${s.cls}، لتميزه في مهام لغتي وحصوله على ${points(s)} نقطة. وفقه الله وزاده علمًا.`}), signature());
+function portfolio(list) {
+  const tasks = list.flatMap(s => s.tasks), done = tasks.filter(t => t.status === 'done');
+  const titles = [...new Set(tasks.map(t => t.title))];
+  const works = done.filter(t => isPhoto(t.photo)).slice(-8);
+  sheet('report', schoolHead('شواهد متابعة الطلاب: مهام التقوية والإثراء'),
+    bullets('إحصاءات', [`عدد الطلاب: ${list.length}`, `المهام المرسلة: ${tasks.length}`, `المهام المعتمدة: ${done.length} (${tasks.length ? Math.round(100*done.length/tasks.length) : 0}٪)`,
+      `مهام التقوية: ${tasks.filter(t => t.kind === 'a').length}`, `مهام الإثراء: ${tasks.filter(t => t.kind === 'b').length}`]),
+    bullets('حسب الفصول', ['أ','ب','ج'].map(c => { const g = list.filter(s => s.cls === c), t = g.flatMap(s => s.tasks);
+      return g.length ? `خامس ${c}: ${g.length} طالبًا، المعتمد ${t.filter(x => x.status === 'done').length} من ${t.length}` : null; }).filter(Boolean)),
+    bullets('المهام المنفذة', titles),
+    works.length ? el('div', {}, el('h3', {textContent:'نماذج من أعمال الطلاب'}), ...works.map(t => el('div', {className:'sample'}, el('small', {textContent:t.title}), photoView(t)))) : null,
+    signature());
 }
 
 /* ---------- لوحة المعلم ---------- */
 function teacherPage(db) {
-  const name = el('textarea', {rows:3, placeholder:'أسماء الطلاب، كل اسم في سطر'});
+  const name = el('textarea', {rows:3, placeholder:'أسماء الطلاب، كل طالب في سطر، وبعد الاسم جوال ولي الأمر إن رغبت:\nسالم أحمد 05xxxxxxxx'});
   const cls = el('select', {}, ...['أ','ب','ج'].map(c => el('option', {value:c, textContent:'خامس '+c})));
   const title = el('input', {placeholder:'عنوان المهمة، مثل: اقرأ نص الإعلان ثم حدد فكرته'});
+  const text = el('textarea', {rows:6, placeholder:'نص القطعة القرائية (اختياري)'});
   const url = el('input', {placeholder:'رابط المصدر (اختياري)', dir:'ltr'});
   const kind = el('select', {}, el('option', {value:'a', textContent:'تقوية'}), el('option', {value:'b', textContent:'إثراء'}));
   const quiz = el('textarea', {rows:6, placeholder:'اختبار قصير (اختياري):\nس: ما الهدف من النص الإعلاني؟\n* الإقناع\n- سرد قصة'});
@@ -191,35 +315,61 @@ function teacherPage(db) {
   }, 'alt');
   const ready = el('select', {onchange: () => {
     const r = (window.READY_TASKS || [])[ready.value]; if (!r || ready.value === '') return;
-    kind.value = r.kind; title.value = r.title; quiz.value = r.quiz;
+    kind.value = r.kind; title.value = r.title; quiz.value = r.quiz; text.value = r.text || '';
   }}, el('option', {value:'', textContent:'— اختر مهمة جاهزة من الوحدة (اختياري) —'}), ...(window.READY_TASKS || []).map((r,i) => el('option', {value:i, textContent:r.n})));
   const picks = el('div'), people = el('div'), waiting = el('div');
   const chosen = new Set(); let all = [];
   const filter = el('select', {onchange: () => render()}, el('option', {value:'', textContent:'كل الفصول'}), ...['أ','ب','ج'].map(c => el('option', {value:c, textContent:'خامس '+c})));
 
-  app.replaceChildren(
-    demo ? el('div', {className:'card warn', textContent:'وضع التجربة: البيانات محفوظة في هذا المتصفح فقط، وروابط الطلاب لا تعمل من أجهزة أخرى حتى تربط Firebase.'}) : btn('تسجيل الخروج', db.logout, 'alt'),
-    card(el('h2', {textContent:'بانتظار اعتمادك'}), waiting),
-    card(el('h2', {textContent:'إضافة طلاب'}), cls, name, btn('إضافة', async () => {
-      const names = name.value.split('\n').map(x => x.trim()).filter(Boolean);
-      for (const n of names) await db.addStudent(n, cls.value);
-      name.value = '';
-    })),
-    card(el('h2', {textContent:'إضافة مهمة'}), ready, kind, title, url, quiz, copyPrompt, filter, picks,
-      btn('تحديد الكل', () => { visible().forEach(s => chosen.add(s.code)); render(); }, 'alt'),
-      btn('إرسال المهمة للمحددين', async () => {
-        const t = title.value.trim(), u = url.value.trim(), to = visible().filter(s => chosen.has(s.code));
+  const filterRep = el('select', {}, el('option', {value:'', textContent:'كل الفصول'}), ...['أ','ب','ج'].map(c => el('option', {value:c, textContent:'خامس '+c})));
+  async function send(to) {
+        const t = title.value.trim(), u = url.value.trim();
         if (!t || !to.length) return alert('اكتب عنوان المهمة وحدد طالبًا على الأقل');
         if (u && !/^https?:\/\//i.test(u)) return alert('الرابط يبدأ بـ https://');
         let qs; try { qs = parseQuiz(quiz.value); } catch (e) { return alert(e.message); }
         for (const s of to) {
           const task = {title:t, url:u, kind:kind.value, status:'new', at:Date.now()};
+          if (text.value.trim()) task.text = text.value.trim();
           if (qs.length) task.quiz = qs.map(x => ({q:x.q, o:x.o.slice().sort()}));
           await db.addTask(s.code, task, qs.length ? qs.map(x => x.right[0]) : null);
         }
-        title.value = url.value = quiz.value = ready.value = ''; chosen.clear(); render(); alert('أُرسلت المهمة');
-      })),
-    card(el('h2', {textContent:'متابعة الطلاب'}), people));
+        title.value = text.value = url.value = quiz.value = ready.value = ''; chosen.clear(); render(); alert('أُرسلت المهمة');
+      }
+  const late = el('div'), diag = el('div'), honor = el('div'), records = el('div'), reports = el('div');
+  const section = (id, label, ...cards) => ({id, label, box:el('div', {}, ...cards)});
+  const sections = [
+    section('wait', 'الاعتماد', card(el('h2', {textContent:'بانتظار اعتمادك'}), waiting)),
+    section('add', 'الطلاب والمهام', card(el('h2', {textContent:'إضافة طلاب'}), cls, name, btn('إضافة', async () => {
+      const names = name.value.split('\n').map(x => x.trim()).filter(Boolean);
+      const rows = names.map(parseStudent), bad = names.filter((n,i) => /[0-9٠-٩]{3}/.test(n) && !rows[i].phone);
+      if (bad.length || rows.some(r => !r.name)) return alert('راجع هذه الأسطر (الجوال يبدأ بـ 05 ويتكون من 10 أرقام):\n' + (bad.join('\n') || 'سطر بلا اسم'));
+      for (const r of rows) await db.addStudent(r.name, cls.value, r.phone);
+      name.value = '';
+    })),
+    card(el('h2', {textContent:'إضافة مهمة'}), ready, kind, title, text, url, quiz, copyPrompt, filter, picks,
+      btn('تحديد الكل', () => { visible().forEach(s => chosen.add(s.code)); render(); }, 'alt'),
+      btn('إرسال المهمة للمحددين', () => send(visible().filter(s => chosen.has(s.code)))),
+      btn('إرسال لكل طلاب الفصل المعروض', () => {
+        const to = visible(), who = filter.value ? 'خامس ' + filter.value : 'جميع الفصول';
+        if (to.length && confirm(`إرسال المهمة إلى ${to.length} طالبًا (${who})؟`)) return send(to);
+      }, 'alt'))),
+    section('follow', 'المتابعة', card(el('h2', {textContent:'متابعة الطلاب'}), people)),
+    section('late', 'المتأخرون', card(el('h2', {textContent:'لم ينجزوا مهامهم'}), late)),
+    section('diag', 'التشخيص', card(el('h2', {textContent:'من يحتاج تقوية ومن يستحق إثراء'}), diag)),
+    section('honor', 'التكريم', card(el('h2', {textContent:'النقاط والشهادات'}), el('small', {textContent:'التقوية ١٠ نقاط، والإثراء ١٥ نقطة'}), honor)),
+    section('read', 'القراءة والحفظ', card(el('h2', {textContent:'سجل القراءة والحفظ'}), el('small', {textContent:'لا يراه الطالب'}), records)),
+    section('rep', 'التقارير', card(el('h2', {textContent:'ملف الشواهد'}), reports))
+  ];
+  let current = 'wait';
+  const nav = el('div', {className:'tabs'}, ...sections.map(x => btn(x.label, () => show(x.id), 'alt')));
+  function show(id) { current = id; sections.forEach((x,i) => { x.box.hidden = x.id !== id; nav.children[i].classList.toggle('on', x.id === id); }); }
+  app.replaceChildren(
+    demo ? el('div', {className:'card warn', textContent:'وضع التجربة: البيانات محفوظة في هذا المتصفح فقط، وروابط الطلاب لا تعمل من أجهزة أخرى حتى تربط Firebase.'}) : btn('تسجيل الخروج', db.logout, 'alt'),
+    nav, ...sections.map(x => x.box));
+  show(current);
+  reports.append(el('p', {textContent:'إحصاءات ونماذج أعمال جاهزة للطباعة لملف أدائك. تشمل الفصل المختار هنا.'}), filterRep, btn('اعرض ملف الشواهد', () => portfolio(all.filter(s => !filterRep.value || s.cls === filterRep.value))));
+
+
 
   const visible = () => all.filter(s => !filter.value || s.cls === filter.value);
   function render() {
@@ -227,22 +377,69 @@ function teacherPage(db) {
     picks.replaceChildren(...list.map(s => el('label', {className:'chk'},
       el('input', {type:'checkbox', checked:chosen.has(s.code), onchange:e => e.target.checked ? chosen.add(s.code) : chosen.delete(s.code)}), s.name)));
     const pend = all.flatMap(s => s.tasks.filter(t => t.status === 'pending').map(t => [s,t]));
-    waiting.replaceChildren(...(pend.length ? pend.map(([s,t]) => el('div', {className:'row'}, el('b', {textContent:`${s.name} (${s.cls}): ${t.title}`}), el('br'),
+    waiting.replaceChildren(...(pend.length ? pend.map(([s,t]) => el('div', {className:'row'}, el('b', {textContent:`${s.name} (${s.cls}): ${t.title}`}), el('br'), photoView(t),
       btn('اعتماد', () => db.setStatus(s.code, t.id, 'done')), btn('إعادة للطالب', () => db.setStatus(s.code, t.id, 'new'), 'alt'))) : ['لا توجد طلبات.']));
     const open = new Set([...people.querySelectorAll('details[open]')].map(d => d.dataset.code));
     people.replaceChildren(...(list.length ? list.map(s => {
       const link = location.href.split('#')[0] + '#s=' + s.code;
       const d = el('details', {className:'row', open:open.has(s.code)},
         el('summary', {textContent:`${s.name} · خامس ${s.cls}`}), progress(s.tasks),
-        ...byTime(s.tasks).map(t => el('div', {className:'row'}, taskHead(t), el('span', {className:'tag', textContent:t.kind === 'a' ? 'تقوية' : 'إثراء'}),
+        ...byTime(s.tasks).map(t => el('div', {className:'row'}, taskHead(t), t.status === 'done' ? photoView(t) : null, el('span', {className:'tag', textContent:t.kind === 'a' ? 'تقوية' : 'إثراء'}),
           btn('حذف المهمة', () => db.delTask(s.code, t.id), 'del'))),
+        s.phone ? btn('أرسل الرابط لولي الأمر بالواتساب', () => {
+          const msg = `السلام عليكم ورحمة الله\nولي أمر الطالب ${s.name}، هذا رابط مهام ابنكم في مادة لغتي، وهو خاص به:\n${link}`;
+          window.open(`https://wa.me/${s.phone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+        }) : null,
+        btn(s.phone ? 'تعديل الجوال' : 'أضف جوال ولي الأمر', async () => {
+          const v = prompt('جوال ولي الأمر (05xxxxxxxx)', s.phone ? '0' + s.phone.slice(3) : '');
+          if (v === null) return;
+          const p = mobile(v); if (!p) return alert('رقم غير صحيح');
+          await db.setPhone(s.code, p);
+        }, 'alt'),
+        btn('تقرير الطالب', () => studentReport(s), 'alt'),
+        btn(s.phone ? 'أرسل ملخصه بالواتساب' : 'انسخ ملخصه', () => share(s, reportText(s)), 'alt'),
         btn('نسخ رابط الطالب', async () => { try { await navigator.clipboard.writeText(link); alert('نُسخ الرابط'); } catch { prompt('انسخ الرابط', link); } }),
         btn('فتح صفحته', () => window.open(link), 'alt'),
         btn('حذف الطالب', async () => { if (confirm('حذف ' + s.name + '؟')) await db.delStudent(s); }, 'del'));
       d.dataset.code = s.code; return d;
     }) : ['أضف طلابك أولًا.']));
   }
-  db.watchAll(a => { all = a.sort((x,y) => x.cls.localeCompare(y.cls,'ar') || x.name.localeCompare(y.name,'ar')); render(); });
+  const recForms = new Map();
+  function recordForm(s) {
+    if (recForms.has(s.code)) return recForms.get(s.code);
+    const r = s.record || {};
+    const pick = (label, key, opts) => { const x = el('select', {}, el('option', {value:'', textContent:label}), ...opts.map(o => el('option', {value:o, textContent:label + ': ' + o}))); x.value = r[key] || ''; return [key, x]; };
+    const fields = [pick('القراءة', 'reading', ['ممتاز','جيد','يحتاج متابعة']), pick('آيات الحجرات', 'verses', ['حفظ','حفظ جزءًا','لم يحفظ']), pick('القصيدة', 'poem', ['حفظ','حفظ جزءًا','لم يحفظ'])];
+    const note = el('input', {placeholder:'ملاحظة (اختياري)', value:r.note || ''});
+    const d = el('details', {className:'row'}, el('summary', {textContent:`${s.name} · خامس ${s.cls}`}), ...fields.map(f => f[1]), note,
+      btn('حفظ', async () => { await db.setRecord(s.code, {...Object.fromEntries(fields.map(([k,x]) => [k, x.value])), note:note.value.trim()}); alert('حُفظ'); }));
+    recForms.set(s.code, d); return d;
+  }
+  function extras() {
+    const behind = all.filter(s => lateOf(s).length).sort((a,b) => lateOf(b).length - lateOf(a).length);
+    late.replaceChildren(...(behind.length ? behind.map(s => el('div', {className:'row'}, el('b', {textContent:`${s.name} (${s.cls}): لم ينجز ${lateOf(s).length}`}),
+      el('ul', {}, ...lateOf(s).map(t => line(t.title))),
+      btn(s.phone ? 'ذكّر ولي الأمر بالواتساب' : 'انسخ رسالة التذكير', () => share(s, `السلام عليكم ورحمة الله\nتذكير: بقي على الطالب ${s.name} مهام في لغتي:\n${lateOf(s).map(t => '- ' + t.title).join('\n')}\nرابطه:\n${location.href.split('#')[0]}#s=${s.code}`)))) : ['لا متأخرين.']));
+    const groups = new Map();
+    all.forEach(s => s.tasks.filter(t => t.quiz).forEach(t => { if (!groups.has(t.title)) groups.set(t.title, []); groups.get(t.title).push([s,t]); }));
+    const openD = new Set([...diag.querySelectorAll('details[open]')].map(d => d.dataset.k));
+    diag.replaceChildren(...(groups.size ? [...groups].map(([title, rows]) => {
+      const names = f => rows.filter(([,t]) => f(t)).map(([s,t]) => `${s.name} (${s.cls})` + (t.tries ? ` · أخطأ ${t.tries} مرة` : ''));
+      const d = el('details', {className:'row', open:openD.has(title)}, el('summary', {textContent:title}),
+        bullets('يحتاج تقوية', names(t => (t.tries || 0) >= 2 || (t.status === 'new' && t.tries))),
+        bullets('نجح بعد محاولة ثانية', names(t => t.status === 'done' && t.tries === 1)),
+        bullets('يستحق إثراء (نجح من أول مرة)', names(t => t.status === 'done' && !t.tries)),
+        bullets('لم يحاول', names(t => t.status === 'new' && !t.tries)));
+      d.dataset.k = title; return d;
+    }) : ['يظهر التشخيص بعد إرسال مهام فيها اختبار.']));
+    const top = all.filter(s => points(s)).sort((a,b) => points(b) - points(a));
+    honor.replaceChildren(...(top.length ? top.map((s,i) => el('div', {className:'row'}, el('b', {textContent:`${i+1}. ${s.name} (${s.cls}): ${points(s)} نقطة`}), el('br'), btn('شهادة شكر', () => certificate(s), 'alt'))) : ['لا نقاط حتى الآن.']));
+    const keep = new Set(all.map(s => s.code));
+    [...recForms.keys()].filter(k => !keep.has(k)).forEach(k => recForms.delete(k));
+    const nodes = all.map(recordForm);
+    if (nodes.length !== records.children.length || nodes.some((n,i) => records.children[i] !== n)) records.replaceChildren(...nodes);
+  }
+  db.watchAll(a => { all = a.sort((x,y) => x.cls.localeCompare(y.cls,'ar') || x.name.localeCompare(y.name,'ar')); render(); extras(); });
 }
 
 try {
