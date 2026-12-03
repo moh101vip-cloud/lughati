@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>منصة لغتي</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:"Segoe UI",Tahoma,Arial,sans-serif;background:#f3f7f5;color:#17332b;line-height:1.7}
+header{background:#0f6b52;color:#fff;padding:18px 16px;text-align:center}header h1{margin:0;font-size:1.5rem}header p{margin:4px 0 0;opacity:.9;font-size:.9rem}
+main{max-width:760px;margin:auto;padding:14px}
+.card{background:#fff;border:1px solid #dbe7e2;border-radius:14px;padding:14px;margin-bottom:14px}
+h2{font-size:1.1rem;margin:0 0 10px}
+input,select,textarea,button{font:inherit;border-radius:10px;border:1px solid #c4d6ce;padding:9px 12px}
+input,select,textarea{width:100%;margin-bottom:8px;background:#fff}
+button{background:#0f6b52;color:#fff;border:0;cursor:pointer;margin-left:6px;margin-top:4px}
+button.alt{background:#e4efea;color:#0f6b52}button.del{background:#fbe9e7;color:#a8321f}
+.warn{background:#fff5d9;border-color:#f0d78a}
+.row{border-top:1px solid #e6efeb;padding:10px 0}
+.tag{display:inline-block;font-size:.78rem;border-radius:20px;padding:1px 10px;background:#e4efea;margin-right:6px}
+.pending{background:#fff0c2}.done{background:#cdeedb}
+.bar{height:9px;background:#e4efea;border-radius:9px;overflow:hidden;margin:6px 0}.bar i{display:block;height:100%;background:#1d9a73}
+label.chk{display:inline-block;margin:0 0 6px 12px}label.chk input{width:auto;margin:0 0 0 5px}
+a{color:#0f6b52}
+footer{text-align:center;font-size:.8rem;color:#5d766e;padding:14px}
+</style>
+</head>
+<body>
+<header><h1>منصة لغتي</h1><p>ابتدائية القادسية · الصف الخامس</p></header>
+<main id="app"><div class="card">جارٍ التحميل…</div></main>
+<footer>إعداد: أ. محمد بن قاسم الفيفي الحكمي</footer>
+<script src="config.js"></script>
+<script type="module">
+const app = document.getElementById('app');
+const cfg = typeof firebaseConfig !== 'undefined' ? firebaseConfig : (window.FIREBASE_CONFIG || {});
+const demo = !cfg.apiKey;
+const studentCode = new URLSearchParams(location.hash.slice(1)).get('s');
+addEventListener('hashchange', () => location.reload());
+
+function el(tag, props = {}, ...kids) {
+  const n = Object.assign(document.createElement(tag), props);
+  n.append(...kids.filter(k => k !== null && k !== undefined));
+  return n;
+}
+const card = (...k) => el('div', {className:'card'}, ...k);
+const btn = (text, fn, cls='') => el('button', {type:'button', textContent:text, className:cls, onclick: async () => {
+  try { await fn(); } catch (e) { alert('تعذر التنفيذ (' + (e.code || e.message) + ')'); }
+}});
+const newCode = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
+const STATUS = {new:'لم تُنجز', pending:'بانتظار اعتماد المعلم', done:'معتمدة ✓'};
+
+/* ---------- التخزين ---------- */
+function demoStore() {
+  const KEY = 'lughati-demo';
+  let mem = {students:{}};
+  const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || mem; } catch { return mem; } };
+  const subs = [];
+  const write = d => { mem = d; try { localStorage.setItem(KEY, JSON.stringify(d)); } catch {} subs.forEach(f => f()); };
+  addEventListener('storage', () => subs.forEach(f => f()));
+  const watch = f => { subs.push(f); f(); };
+  const change = fn => { const d = read(); fn(d); write(d); };
+  return {
+    auth: cb => cb({uid:'demo'}),
+    watchAll: cb => watch(() => cb(Object.entries(read().students).map(([code,s]) => ({code, ...s, tasks:Object.entries(s.tasks).map(([id,t]) => ({id,...t}))})))),
+    watchOne: (c, cb) => watch(() => { const s = read().students[c]; cb(s ? {code:c, ...s, tasks:Object.entries(s.tasks).map(([id,t]) => ({id,...t}))} : null); }),
+    addStudent: async (name, cls) => change(d => d.students[newCode()] = {name, cls, tasks:{}}),
+    delStudent: async s => change(d => delete d.students[s.code]),
+    addTask: async (c, t, ans) => change(d => d.students[c].tasks[newCode()] = ans ? {...t, key:ans} : t),
+    answer: async (c, id, answers) => {
+      const ok = JSON.stringify(read().students[c].tasks[id].key) === JSON.stringify(answers);
+      if (ok) change(d => d.students[c].tasks[id].status = 'done');
+      return ok;
+    },
+    setStatus: async (c, id, status) => change(d => d.students[c].tasks[id].status = status),
+    delTask: async (c, id) => change(d => delete d.students[c].tasks[id])
+  };
+}
+
+async function fireStore() {
+  const base = 'https://www.gstatic.com/firebasejs/10.12.2/firebase-';
+  const [A, U, F] = await Promise.all(['app','auth','firestore'].map(m => import(base + m + '.js')));
+  const fb = A.initializeApp(cfg), auth = U.getAuth(fb), db = F.getFirestore(fb);
+  let uid = null;
+  const fail = e => app.replaceChildren(card('تعذر الاتصال (' + e.code + ')'));
+  const sRef = c => F.doc(db, 'students', c);
+  const tCol = c => F.collection(db, 'students', c, 'tasks');
+  const tRef = (c, id) => F.doc(db, 'students', c, 'tasks', id);
+  const kRef = (c, id) => F.doc(db, 'students', c, 'keys', id);
+  const list = q => q.docs.map(d => ({id:d.id, ...d.data()}));
+  return {
+    auth: cb => U.onAuthStateChanged(auth, u => { uid = u?.uid; cb(u); }),
+    login: () => U.signInWithPopup(auth, new U.GoogleAuthProvider()),
+    logout: async () => { await U.signOut(auth); location.reload(); },
+    watchAll: cb => {
+      const map = new Map(), stops = new Map();
+      const emit = () => cb([...map.values()]);
+      F.onSnapshot(F.query(F.collection(db,'students'), F.where('teacherUid','==',uid)), q => {
+        q.docChanges().forEach(ch => {
+          const c = ch.doc.id;
+          if (ch.type === 'removed') { stops.get(c)?.(); stops.delete(c); map.delete(c); }
+          else if (!stops.has(c)) {
+            map.set(c, {code:c, ...ch.doc.data(), tasks:[]});
+            stops.set(c, F.onSnapshot(tCol(c), t => { if (map.has(c)) { map.get(c).tasks = list(t); emit(); } }, () => {}));
+          }
+        });
+        emit();
+      }, fail);
+    },
+    watchOne: (c, cb) => {
+      let s, t = [];
+      const emit = () => { if (s !== undefined) cb(s && {code:c, ...s, tasks:t}); };
+      F.onSnapshot(sRef(c), d => { s = d.exists() ? d.data() : null; emit(); }, fail);
+      F.onSnapshot(tCol(c), q => { t = list(q); emit(); }, fail);
+    },
+    addStudent: (name, cls) => F.setDoc(sRef(newCode()), {name, cls, teacherUid:uid}),
+    delStudent: async s => { for (const t of s.tasks) { await F.deleteDoc(kRef(s.code, t.id)); await F.deleteDoc(tRef(s.code, t.id)); } await F.deleteDoc(sRef(s.code)); },
+    addTask: (c, t, ans) => {
+      const r = F.doc(tCol(c)), b = F.writeBatch(db);
+      b.set(r, t); if (ans) b.set(kRef(c, r.id), {ans});
+      return b.commit();
+    },
+    answer: async (c, id, answers) => {
+      try { await F.updateDoc(tRef(c, id), {status:'done', answers}); return true; }
+      catch (e) { if (e.code === 'permission-denied') return false; throw e; }
+    },
+    setStatus: (c, id, status) => F.updateDoc(tRef(c, id), {status}),
+    delTask: async (c, id) => { await F.deleteDoc(kRef(c, id)); await F.deleteDoc(tRef(c, id)); }
+  };
+}
+
+const byTime = a => [...a].sort((x,y) => x.at - y.at);
+const progress = tasks => {
+  const n = tasks.filter(t => t.status === 'done').length;
+  const fill = el('i'); fill.style.width = (tasks.length ? 100*n/tasks.length : 0) + '%';
+  return el('div', {}, el('small', {textContent:`المعتمد ${n} من ${tasks.length}`}), el('div', {className:'bar'}, fill));
+};
+const taskHead = t => el('div', {}, el('b', {textContent:t.title}), el('span', {className:'tag '+t.status, textContent:STATUS[t.status]}),
+  t.url ? el('div', {}, el('a', {href:t.url, target:'_blank', rel:'noopener', textContent:'افتح المصدر'})) : null);
+
+/* ---------- الاختبار القصير ---------- */
+const shuffle = a => a.map(v => [Math.random(), v]).sort((x,y) => x[0]-y[0]).map(p => p[1]);
+function parseQuiz(text) {
+  const qs = [];
+  for (const line of text.split('\n').map(x => x.trim()).filter(Boolean)) {
+    const last = qs[qs.length-1];
+    if (/^س\s*:/.test(line)) qs.push({q:line.replace(/^س\s*:/,'').trim(), o:[], right:[]});
+    else if (/^[*-]/.test(line) && last) {
+      const v = line.slice(1).trim(); last.o.push(v); if (line[0] === '*') last.right.push(v);
+    } else throw new Error('سطر غير مفهوم: ' + line);
+  }
+  if (qs.some(x => x.o.length < 2 || x.right.length !== 1)) throw new Error('كل سؤال يحتاج خيارين على الأقل، وإجابة صحيحة واحدة');
+  return qs;
+}
+const forms = new Map();
+function quizForm(db, code, t) {
+  if (forms.has(t.id)) return forms.get(t.id);
+  const picked = [], note = el('div');
+  const box = el('div', {}, ...t.quiz.map((x,i) => el('div', {className:'row'}, el('b', {textContent:x.q}),
+    ...shuffle(x.o).map(v => el('div', {}, el('label', {className:'chk'},
+      el('input', {type:'radio', name:t.id+i, onchange:() => picked[i] = v}), v))))),
+    btn('تحقق من إجاباتي', async () => {
+      if (t.quiz.some((x,i) => picked[i] === undefined)) { note.textContent = 'أجب عن جميع الأسئلة.'; return; }
+      if (!await db.answer(code, t.id, [...picked])) note.textContent = 'توجد إجابة غير صحيحة، راجع الدرس وحاول مرة أخرى.';
+    }), note);
+  forms.set(t.id, box); return box;
+}
+
+/* ---------- صفحة الطالب ---------- */
+function studentPage(db) {
+  db.watchOne(studentCode, s => {
+    if (!s) return app.replaceChildren(card('لم نجد هذا الرابط. اطلبه من معلمك مرة أخرى.'));
+    app.replaceChildren(
+      card(el('h2', {textContent:`أهلًا ${s.name} 👋`}), progress(s.tasks)),
+      card(el('h2', {textContent:'مهامي'}), ...(s.tasks.length ? byTime(s.tasks).map(t => el('div', {className:'row'}, taskHead(t),
+        t.status !== 'new' ? null : t.quiz ? quizForm(db, s.code, t) : btn('أنجزت، أطلب الاعتماد', () => db.setStatus(s.code, t.id, 'pending')))) : ['لا توجد مهام حتى الآن.'])));
+  });
+}
+
+/* ---------- لوحة المعلم ---------- */
+function teacherPage(db) {
+  const name = el('textarea', {rows:3, placeholder:'أسماء الطلاب، كل اسم في سطر'});
+  const cls = el('select', {}, ...['أ','ب','ج'].map(c => el('option', {value:c, textContent:'خامس '+c})));
+  const title = el('input', {placeholder:'عنوان المهمة، مثل: اقرأ نص الإعلان ثم حدد فكرته'});
+  const url = el('input', {placeholder:'رابط المصدر (اختياري)', dir:'ltr'});
+  const kind = el('select', {}, el('option', {value:'a', textContent:'تقوية'}), el('option', {value:'b', textContent:'إثراء'}));
+  const quiz = el('textarea', {rows:6, placeholder:'اختبار قصير (اختياري):\nس: ما الهدف من النص الإعلاني؟\n* الإقناع\n- سرد قصة'});
+  const copyPrompt = btn('انسخ أمر توليد الأسئلة', async () => {
+    const p = 'اكتب ٥ أسئلة اختيار من متعدد لطلاب الصف الخامس من النص التالي. الصيغة دون أي إضافة: سطر يبدأ بـ س: ثم الخيارات كل خيار في سطر، الصحيح يبدأ بـ * والبقية بـ -\nالنص:\n';
+    try { await navigator.clipboard.writeText(p); alert('نُسخ الأمر'); } catch { prompt('انسخ الأمر', p); }
+  }, 'alt');
+  const picks = el('div'), people = el('div'), waiting = el('div');
+  const chosen = new Set(); let all = [];
+  const filter = el('select', {onchange: () => render()}, el('option', {value:'', textContent:'كل الفصول'}), ...['أ','ب','ج'].map(c => el('option', {value:c, textContent:'خامس '+c})));
+
+  app.replaceChildren(
+    demo ? el('div', {className:'card warn', textContent:'وضع التجربة: البيانات محفوظة في هذا المتصفح فقط، وروابط الطلاب لا تعمل من أجهزة أخرى حتى تربط Firebase.'}) : btn('تسجيل الخروج', db.logout, 'alt'),
+    card(el('h2', {textContent:'بانتظار اعتمادك'}), waiting),
+    card(el('h2', {textContent:'إضافة طلاب'}), cls, name, btn('إضافة', async () => {
+      const names = name.value.split('\n').map(x => x.trim()).filter(Boolean);
+      for (const n of names) await db.addStudent(n, cls.value);
+      name.value = '';
+    })),
+    card(el('h2', {textContent:'إضافة مهمة'}), kind, title, url, quiz, copyPrompt, filter, picks,
+      btn('تحديد الكل', () => { visible().forEach(s => chosen.add(s.code)); render(); }, 'alt'),
+      btn('إرسال المهمة للمحددين', async () => {
+        const t = title.value.trim(), u = url.value.trim(), to = visible().filter(s => chosen.has(s.code));
+        if (!t || !to.length) return alert('اكتب عنوان المهمة وحدد طالبًا على الأقل');
+        if (u && !/^https?:\/\//i.test(u)) return alert('الرابط يبدأ بـ https://');
+        let qs; try { qs = parseQuiz(quiz.value); } catch (e) { return alert(e.message); }
+        for (const s of to) {
+          const task = {title:t, url:u, kind:kind.value, status:'new', at:Date.now()};
+          if (qs.length) task.quiz = qs.map(x => ({q:x.q, o:x.o.slice().sort()}));
+          await db.addTask(s.code, task, qs.length ? qs.map(x => x.right[0]) : null);
+        }
+        title.value = url.value = quiz.value = ''; chosen.clear(); render(); alert('أُرسلت المهمة');
+      })),
+    card(el('h2', {textContent:'متابعة الطلاب'}), people));
+
+  const visible = () => all.filter(s => !filter.value || s.cls === filter.value);
+  function render() {
+    const list = visible();
+    picks.replaceChildren(...list.map(s => el('label', {className:'chk'},
+      el('input', {type:'checkbox', checked:chosen.has(s.code), onchange:e => e.target.checked ? chosen.add(s.code) : chosen.delete(s.code)}), s.name)));
+    const pend = all.flatMap(s => s.tasks.filter(t => t.status === 'pending').map(t => [s,t]));
+    waiting.replaceChildren(...(pend.length ? pend.map(([s,t]) => el('div', {className:'row'}, el('b', {textContent:`${s.name} (${s.cls}): ${t.title}`}), el('br'),
+      btn('اعتماد', () => db.setStatus(s.code, t.id, 'done')), btn('إعادة للطالب', () => db.setStatus(s.code, t.id, 'new'), 'alt'))) : ['لا توجد طلبات.']));
+    const open = new Set([...people.querySelectorAll('details[open]')].map(d => d.dataset.code));
+    people.replaceChildren(...(list.length ? list.map(s => {
+      const link = location.href.split('#')[0] + '#s=' + s.code;
+      const d = el('details', {className:'row', open:open.has(s.code)},
+        el('summary', {textContent:`${s.name} · خامس ${s.cls}`}), progress(s.tasks),
+        ...byTime(s.tasks).map(t => el('div', {className:'row'}, taskHead(t), el('span', {className:'tag', textContent:t.kind === 'a' ? 'تقوية' : 'إثراء'}),
+          btn('حذف المهمة', () => db.delTask(s.code, t.id), 'del'))),
+        btn('نسخ رابط الطالب', async () => { try { await navigator.clipboard.writeText(link); alert('نُسخ الرابط'); } catch { prompt('انسخ الرابط', link); } }),
+        btn('فتح صفحته', () => window.open(link), 'alt'),
+        btn('حذف الطالب', async () => { if (confirm('حذف ' + s.name + '؟')) await db.delStudent(s); }, 'del'));
+      d.dataset.code = s.code; return d;
+    }) : ['أضف طلابك أولًا.']));
+  }
+  db.watchAll(a => { all = a.sort((x,y) => x.cls.localeCompare(y.cls,'ar') || x.name.localeCompare(y.name,'ar')); render(); });
+}
+
+try {
+  const db = demo ? demoStore() : await fireStore();
+  if (studentCode) studentPage(db);
+  else {
+    let started = false;
+    db.auth(u => {
+      if (!u) return app.replaceChildren(card(el('h2', {textContent:'دخول المعلم'}), btn('الدخول بحساب Google', db.login)));
+      if (!started) { started = true; teacherPage(db); }
+    });
+  }
+} catch (e) { app.replaceChildren(card('تعذر تشغيل الصفحة (' + (e.code || e.message) + ')')); }
+</script>
+</body>
+</html>
