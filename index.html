@@ -78,7 +78,8 @@ function demoStore() {
 async function fireStore() {
   const base = 'https://www.gstatic.com/firebasejs/10.12.2/firebase-';
   const [A, U, F] = await Promise.all(['app','auth','firestore'].map(m => import(base + m + '.js')));
-  const fb = A.initializeApp(cfg), auth = U.getAuth(fb), db = F.getFirestore(fb);
+  // صفحة الطالب تعمل بلا حساب، حتى لو كان المعلم مسجلًا في المتصفح نفسه
+  const fb = studentCode ? A.initializeApp(cfg, 'student') : A.initializeApp(cfg), auth = U.getAuth(fb), db = F.getFirestore(fb);
   let uid = null;
   const fail = e => app.replaceChildren(card('تعذر الاتصال (' + e.code + ')'));
   const sRef = c => F.doc(db, 'students', c);
