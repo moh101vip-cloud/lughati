@@ -93,7 +93,7 @@ function demoStore() {
     },
     missed: async (c, id) => change(d => { const t = d.students[c].tasks[id]; t.tries = (t.tries || 0) + 1; }),
     setRecord: async (c, record) => change(d => d.students[c].record = record),
-    submit: async (c, id, photo) => change(d => Object.assign(d.students[c].tasks[id], {photo, status:'pending'})),
+    submit: async (c, id, v, f = 'photo') => change(d => Object.assign(d.students[c].tasks[id], {[f]:v, status:'pending'})),
     setStatus: async (c, id, status) => change(d => d.students[c].tasks[id].status = status),
     delTask: async (c, id) => change(d => delete d.students[c].tasks[id])
   };
@@ -157,7 +157,7 @@ async function fireStore() {
     },
     missed: (c, id) => F.updateDoc(tRef(c, id), {tries:F.increment(1)}),
     setRecord: (c, record) => F.setDoc(kRef(c, '_record'), record),
-    submit: (c, id, photo) => F.updateDoc(tRef(c, id), {photo, status:'pending'}),
+    submit: (c, id, v, f = 'photo') => F.updateDoc(tRef(c, id), {[f]:v, status:'pending'}),
     setStatus: (c, id, status) => F.updateDoc(tRef(c, id), {status}),
     delTask: async (c, id) => { await F.deleteDoc(kRef(c, id)); await F.deleteDoc(tRef(c, id)); }
   };
@@ -218,8 +218,49 @@ async function shrink(file) {
   }
   throw new Error('الصورة كبيرة جدًا');
 }
-const photoView = t => isPhoto(t.photo) ? el('img', {src:t.photo, className:'work', alt:'صورة عمل الطالب'}) : null;
+const isAudio = v => typeof v === 'string' && v.startsWith('data:audio/');
+const photoView = t => isPhoto(t.photo) ? el('img', {src:t.photo, className:'work', alt:'صورة عمل الطالب'})
+  : isAudio(t.audio) ? el('audio', {src:t.audio, controls:true, className:'work'}) : null;
+function audioForm(db, code, t) {
+  if (forms.has(t.id)) return forms.get(t.id);
+  let data = null, rec = null, stream = null, timer = null, left = 0;
+  const MAX = 120, prev = el('div'), note = el('div'), clock = el('b');
+  const stop = () => { clearInterval(timer); if (rec && rec.state !== 'inactive') rec.stop(); };
+  const start = btn('ابدأ التسجيل', async () => {
+    if (!navigator.mediaDevices || !window.MediaRecorder) { note.textContent = 'هذا المتصفح لا يدعم التسجيل. افتح الرابط في Chrome أو Safari.'; return; }
+    data = null; prev.replaceChildren(); note.textContent = '';
+    try { stream = await navigator.mediaDevices.getUserMedia({audio:true}); } catch { note.textContent = 'اسمح للمتصفح باستخدام الميكروفون ثم أعد المحاولة.'; return; }
+    const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find(m => MediaRecorder.isTypeSupported(m));
+    const chunks = [];
+    rec = new MediaRecorder(stream, type ? {mimeType:type, audioBitsPerSecond:24000} : {audioBitsPerSecond:24000});
+    rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+    rec.onstop = () => {
+      stream.getTracks().forEach(x => x.stop()); clearInterval(timer); clock.textContent = '';
+      start.hidden = false; end.hidden = true;
+      const fr = new FileReader();
+      fr.onload = () => {
+        data = fr.result.replace(/^data:[^;,]*/, 'data:' + (rec.mimeType || 'audio/webm').split(';')[0]);
+        if (data.length > 680000) { data = null; note.textContent = 'التسجيل طويل. سجل دقيقتين على الأكثر.'; return; }
+        prev.replaceChildren(el('audio', {src:data, controls:true, className:'work'})); note.textContent = 'استمع إلى تسجيلك، ثم أرسله أو أعد التسجيل.';
+      };
+      fr.readAsDataURL(new Blob(chunks, {type:rec.mimeType || 'audio/webm'}));
+    };
+    rec.start(); left = MAX; start.hidden = true; end.hidden = false;
+    clock.textContent = 'متبقٍ ' + left + ' ثانية';
+    timer = setInterval(() => { left--; clock.textContent = 'متبقٍ ' + left + ' ثانية'; if (left <= 0) stop(); }, 1000);
+  });
+  const end = btn('إيقاف التسجيل', stop, 'del'); end.hidden = true;
+  const box = el('div', {}, el('b', {textContent:'سجل صوتك (دقيقتان على الأكثر):'}), el('div', {}, start, end), clock, prev, note,
+    btn('أرسل التسجيل للمعلم', async () => {
+      if (!data) { note.textContent = 'سجل أولًا.'; return; }
+      note.textContent = 'جارٍ الإرسال…';
+      try { await db.submit(code, t.id, data, 'audio'); } catch (e) { note.textContent = ''; throw e; }
+      forms.delete(t.id);
+    }));
+  forms.set(t.id, box); return box;
+}
 function photoForm(db, code, t) {
+  if (t.mode === 'audio') return audioForm(db, code, t);
   if (forms.has(t.id)) return forms.get(t.id);
   let data = null;
   const prev = el('div'), note = el('div');
@@ -305,6 +346,7 @@ function teacherPage(db) {
   const name = el('textarea', {rows:3, placeholder:'أسماء الطلاب، كل طالب في سطر، وبعد الاسم جوال ولي الأمر إن رغبت:\nسالم أحمد 05xxxxxxxx'});
   const cls = el('select', {}, ...['أ','ب','ج'].map(c => el('option', {value:c, textContent:'خامس '+c})));
   const title = el('input', {placeholder:'عنوان المهمة، مثل: اقرأ نص الإعلان ثم حدد فكرته'});
+  const mode = el('select', {}, el('option', {value:'', textContent:'التسليم: صورة أو بلا تسليم'}), el('option', {value:'audio', textContent:'التسليم: تسجيل صوتي'}));
   const text = el('textarea', {rows:6, placeholder:'نص القطعة القرائية (اختياري)'});
   const url = el('input', {placeholder:'رابط المصدر (اختياري)', dir:'ltr'});
   const kind = el('select', {}, el('option', {value:'a', textContent:'تقوية'}), el('option', {value:'b', textContent:'إثراء'}));
@@ -315,7 +357,7 @@ function teacherPage(db) {
   }, 'alt');
   const ready = el('select', {onchange: () => {
     const r = (window.READY_TASKS || [])[ready.value]; if (!r || ready.value === '') return;
-    kind.value = r.kind; title.value = r.title; quiz.value = r.quiz; text.value = r.text || '';
+    mode.value = r.mode || ''; kind.value = r.kind; title.value = r.title; quiz.value = r.quiz; text.value = r.text || '';
   }}, el('option', {value:'', textContent:'— اختر مهمة جاهزة من الوحدة (اختياري) —'}), ...(window.READY_TASKS || []).map((r,i) => el('option', {value:i, textContent:r.n})));
   const picks = el('div'), people = el('div'), waiting = el('div');
   const chosen = new Set(); let all = [];
@@ -329,11 +371,12 @@ function teacherPage(db) {
         let qs; try { qs = parseQuiz(quiz.value); } catch (e) { return alert(e.message); }
         for (const s of to) {
           const task = {title:t, url:u, kind:kind.value, status:'new', at:Date.now()};
+          if (mode.value) task.mode = mode.value;
           if (text.value.trim()) task.text = text.value.trim();
           if (qs.length) task.quiz = qs.map(x => ({q:x.q, o:x.o.slice().sort()}));
           await db.addTask(s.code, task, qs.length ? qs.map(x => x.right[0]) : null);
         }
-        title.value = text.value = url.value = quiz.value = ready.value = ''; chosen.clear(); render(); alert('أُرسلت المهمة');
+        title.value = text.value = url.value = quiz.value = ready.value = mode.value = ''; chosen.clear(); render(); alert('أُرسلت المهمة');
       }
   const late = el('div'), diag = el('div'), honor = el('div'), records = el('div'), reports = el('div');
   const section = (id, label, ...cards) => ({id, label, box:el('div', {}, ...cards)});
@@ -346,7 +389,7 @@ function teacherPage(db) {
       for (const r of rows) await db.addStudent(r.name, cls.value, r.phone);
       name.value = '';
     })),
-    card(el('h2', {textContent:'إضافة مهمة'}), ready, kind, title, text, url, quiz, copyPrompt, filter, picks,
+    card(el('h2', {textContent:'إضافة مهمة'}), ready, kind, mode, title, text, url, quiz, copyPrompt, filter, picks,
       btn('تحديد الكل', () => { visible().forEach(s => chosen.add(s.code)); render(); }, 'alt'),
       btn('إرسال المهمة للمحددين', () => send(visible().filter(s => chosen.has(s.code)))),
       btn('إرسال لكل طلاب الفصل المعروض', () => {
